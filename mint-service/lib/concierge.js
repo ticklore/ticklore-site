@@ -1807,13 +1807,71 @@ function doorPage({ code, rec, details }) {
   if (!details2.redemptionEnabled) {
     return head + `<h1>${evName}</h1>${venue}<div class="hint">Door check-in isn't enabled for this event — it's a keepsake-only event.</div>` + foot;
   }
-  if (rec.redeemedAt) {
+  if (rec.redeemedAt || rec.attendedAt) {
     return head + `<h1>${evName}</h1>${venue}<div class="big">Admitted ✓</div><div class="tk">Ticket #${esc(rec.tokenId || "?")} · checked in</div>` + foot;
   }
   if (rec.status !== "claimed" || !rec.tokenId) {
+    // NOT a dead end. On the night, most guests have never opened their
+    // email, and telling a volunteer to make someone claim it first is how a
+    // queue turns into a scene. POST /door/:code/admit has never required a
+    // claim — it records attendance at once and mints behind them — so the
+    // scan path offers it too, instead of sending the desk to the door list.
     return head + `<h1>${evName}</h1>${venue}
-<div class="hint">This ticket hasn't been claimed yet. Have the guest claim it first, then check in.</div>
-<div class="hint"><a href="/claim/${esc(code)}" style="color:var(--gold-bright)">Open the claim page &rarr;</a></div>` + foot;
+<div class="tk">${rec.label ? `${esc(rec.label)} &middot; ` : ""}not claimed yet</div>
+<input id="pw" type="password" inputmode="numeric" autocomplete="off" placeholder="Door PIN">
+<button id="go" onclick="admitOnly()">Admit &mdash; keepsake mints behind them</button>
+<div class="err" id="err"></div>
+<div class="hint" id="remembered" hidden>PIN remembered on this device &middot; <a href="#" onclick="forget();return false" style="color:var(--gold-bright)">forget it</a></div>
+<div class="hint">They never opened their email. Let them in &mdash; the keepsake is made for them now, and their original link will show it.</div>
+<div class="hint" style="margin-top:10px"><a href="/claim/${esc(code)}" style="color:var(--gold-bright)">Open the claim page &rarr;</a> <span style="opacity:.7">only if they would rather do it themselves</span></div>
+<script>
+  var CODE = ${JSON.stringify(code)};
+  var EVKEY = ${JSON.stringify((details2 && details2.key) || "")};
+  var SLOT = 'tl_door_' + EVKEY;
+  function remembered(){ try { return localStorage.getItem(SLOT) || ''; } catch(e) { return ''; } }
+  function remember(v){ try { localStorage.setItem(SLOT, v); } catch(e) {} }
+  function forget(){
+    try { localStorage.removeItem(SLOT); } catch(e) {}
+    document.getElementById('remembered').hidden = true;
+    document.getElementById('pw').value = '';
+    document.getElementById('pw').focus();
+  }
+  (function(){
+    var saved = remembered();
+    if (saved) {
+      document.getElementById('pw').value = saved;
+      document.getElementById('remembered').hidden = false;
+      document.getElementById('go').focus();
+    } else {
+      document.getElementById('pw').focus();
+    }
+  })();
+  function admitOnly(){
+    var btn=document.getElementById('go'), err=document.getElementById('err');
+    var pin=document.getElementById('pw').value;
+    err.textContent='';
+    btn.disabled=true; btn.textContent='Admitting\u2026';
+    fetch('/door/'+encodeURIComponent(CODE)+'/admit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pin,by:'door'})})
+      .then(function(r){return r.json()}).then(function(d){
+        if(d.ok){
+          remember(pin);
+          // Confirm in place rather than reload. The mint runs behind them,
+          // so a reload can land before it finishes and show this same page
+          // again — which reads as "it did not work" to whoever is at the desk.
+          document.getElementById('pw').style.display='none';
+          btn.style.display='none';
+          document.getElementById('remembered').hidden = true;
+          err.style.color='#7FB3A6';
+          err.innerHTML='<div class="big">Admitted &#10003;</div>Let them through. The keepsake is minting behind them.';
+        } else {
+          if (/pin/i.test(d.error||'')) { forget(); }
+          btn.disabled=false; btn.textContent='Admit \u2014 keepsake mints behind them';
+          err.textContent=d.error||'Could not admit.';
+        }
+      }).catch(function(){ btn.disabled=false; btn.textContent='Admit \u2014 keepsake mints behind them'; err.textContent='Could not reach the server.'; });
+  }
+  document.getElementById('pw').addEventListener('keydown',function(e){ if(e.key==='Enter') admitOnly(); });
+</script>` + foot;
   }
 
   return head + `<h1>${evName}</h1>${venue}
