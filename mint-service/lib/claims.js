@@ -298,7 +298,11 @@ function listByOwner({ email, address }) {
     .filter((c) => c.status === "claimed" && c.tokenId != null)
     .filter((c) =>
       (a && c.address && c.address.toLowerCase() === a) ||
-      (e && c.email && c.email.toLowerCase() === e))
+      (e && c.email && c.email.toLowerCase() === e) ||
+      // A gifted ticket is held under the BUYER's email, so the person who
+      // actually came holds nothing the server can see. These are the extra
+      // addresses the curator vouched for; they open the same keepsake.
+      (e && (c.alsoEmails || []).some((x) => String(x).toLowerCase() === e)))
     .map((c) => ({
       tokenId: c.tokenId,
       eventKey: c.eventKey,
@@ -338,8 +342,42 @@ function removeByEvent(eventKey) {
   return n;
 }
 
+/** Extra addresses that open the same keepsake.
+ *  A ticket given as a gift is bought under the buyer's email; the person
+ *  who actually came has their own address and nothing in the record knows
+ *  about them, so they cannot prove they hold anything. This is the curator
+ *  vouching for them by hand. Capped, so a code cannot become a mailing list.
+ *  Note this also surfaces the keepsake in that person's wallet, which is
+ *  the point: they were given the ticket. */
+const ALIAS_CAP = 8;
+function addAlias(code, email) {
+  const clean = String(email || "").trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(clean)) throw new Error("That doesn't look like an email address.");
+  const data = read();
+  const c = data.codes[code];
+  if (!c) return null;
+  if (c.email && c.email.toLowerCase() === clean) throw new Error("That is already the address on this keepsake.");
+  const list = c.alsoEmails || [];
+  if (list.some((x) => String(x).toLowerCase() === clean)) return list;
+  if (list.length >= ALIAS_CAP) throw new Error("That keepsake already carries " + ALIAS_CAP + " extra addresses.");
+  list.push(clean);
+  c.alsoEmails = list;
+  write(data);
+  return list;
+}
+
+function removeAlias(code, email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const data = read();
+  const c = data.codes[code];
+  if (!c) return null;
+  c.alsoEmails = (c.alsoEmails || []).filter((x) => String(x).toLowerCase() !== clean);
+  write(data);
+  return c.alsoEmails;
+}
+
 module.exports = {
-  generate, get, listByEvent, statsByEvent, listByOwner,
+  generate, get, listByEvent, statsByEvent, listByOwner, addAlias, removeAlias,
   importRoster, listRoster, markEmailed,
   activate, allocateOnline, allocateOnlineBatch, onlineRemaining, retireOnline, search,
   reserve, finalize, release, markRedeemed, markAttended, removeByEvent,
@@ -391,7 +429,8 @@ function search(q) {
   return Object.values(read().codes)
     .filter((c) =>
       (c.code && c.code.toLowerCase() === needle) ||
-      hit(c.email) || hit(c.assignedTo) || hit(c.label))
+      hit(c.email) || hit(c.assignedTo) || hit(c.label) ||
+      (c.alsoEmails || []).some(hit))
     .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
     .slice(0, 25);
 }

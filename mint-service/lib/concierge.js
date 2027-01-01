@@ -612,12 +612,30 @@ if (KEY) survey(); else pickEvent();
       code: c.code,
       label: c.label || "",
       email: c.email || c.assignedTo || "",
+      also: c.alsoEmails || [],
       channel: c.channel || "print",
       status: c.status,
       active: c.active !== false,
       eventKey: c.eventKey,
     }));
     res.json({ rows });
+  });
+
+  /** Vouch for someone who came on a gifted ticket. The keepsake stays where
+   *  it is; their address is added to it, so both open the vault. */
+  app.post("/admin/guest/alias", express.json(), checkPassword, (req, res) => {
+    try {
+      const code = String((req.body && req.body.code) || "").trim();
+      const email = String((req.body && req.body.email) || "").trim();
+      if (!claims.get(code)) return res.status(404).json({ ok: false, error: "No such code." });
+      const also = (req.body && req.body.remove)
+        ? claims.removeAlias(code, email)
+        : claims.addAlias(code, email);
+      console.log("\u2713 " + code + " now also opens for " + ((also || []).length) + " address(es)");
+      res.json({ ok: true, also: also || [] });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
   });
 
   /** Resend the claim link to whatever address is on the code. */
@@ -680,11 +698,13 @@ function draw(rows){
       + '<div class="meta">' + esc(r.code) + (r.label ? ' &middot; ' + esc(r.label) : '')
       + ' &middot; ' + esc(r.channel) + ' &middot; ' + esc(r.status)
       + (r.active ? '' : ' &middot; NOT ACTIVATED') + '</div>'
+      + ((r.also && r.also.length) ? '<div class="meta">also opens for: ' + r.also.map(esc).join(', ') + '</div>' : '')
       + '<div class="acts">'
       + '<button class="btn" data-act="admit" data-code="' + esc(r.code) + '" style="border-color:rgba(127,179,166,.65);color:#7FB3A6">Admit</button>'
       + '<a class="btn" href="/door/' + encodeURIComponent(r.code) + '" target="_blank">Door check-in</a>'
       + '<a class="btn" href="/claim/' + encodeURIComponent(r.code) + '" target="_blank">Claim page</a>'
       + (r.email ? '<button class="btn" data-act="resend" data-code="' + esc(r.code) + '">Resend email</button>' : '')
+      + '<button class="btn" data-act="alias" data-code="' + esc(r.code) + '">+ Add another email</button>'
       + '</div><div class="msg" id="m-' + esc(r.code) + '"></div></div>';
   }).join('');
 }
@@ -702,10 +722,26 @@ function go(){
 out.addEventListener('click', function(e){
   var b = e.target.closest('button[data-act]');
   if (!b) return;
-  if (b.getAttribute('data-act') === 'admit') admit(b, b.getAttribute('data-code'));
+  var act = b.getAttribute('data-act');
+  if (act === 'admit') admit(b, b.getAttribute('data-code'));
+  else if (act === 'alias') alias(b, b.getAttribute('data-code'));
   else resend(b, b.getAttribute('data-code'));
 });
 
+function alias(btn, code){
+  var m = document.getElementById('m-' + code);
+  var email = prompt('Email of the person who actually came. They will be able to open this vault.');
+  if (!email) return;
+  btn.disabled = true; m.textContent = 'Adding...';
+  fetch('/admin/guest/alias', { method:'POST', headers:{ 'Content-Type':'application/json','x-admin-password':PW }, body: JSON.stringify({ code: code, email: email }) })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      btn.disabled = false;
+      if (d.ok) { m.style.color = '#7FB3A6'; m.textContent = 'Added - also opens for ' + d.also.join(', '); go(); }
+      else m.textContent = d.error || 'Failed';
+    })
+    .catch(function(){ btn.disabled = false; m.textContent = 'Failed.'; });
+}
 function admit(btn, code){
   var m = document.getElementById('m-' + code);
   var pin = sessionStorage.getItem('tl_door_pin');
