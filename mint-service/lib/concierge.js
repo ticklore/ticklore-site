@@ -20,6 +20,7 @@ const claims = require("./claims");
 const moderation = require("./moderation");
 const names = require("./names");
 const magic = require("./magic");
+const txq = require("./txqueue");
 const ticklorev3 = require("./ticklore-v3");
 const ticklorev4 = require("./ticklore-v4");
 const ticklorev5 = require("./ticklore-v5");
@@ -34,6 +35,12 @@ function mountConcierge(app, { chainV3, chainV4, chainV5, chainV6 }) {
   // sections + the price-display switch; V3 (multi-sponsor only) is the
   // fallback until the flip.
   const activeChain = chainV6 || chainV5 || chainV4 || chainV3;
+
+  // Every chain write goes through the queue in ./txqueue: one signer means
+  // one nonce counter, and two overlapping sends fight over it. Same call
+  // shape as the library functions, so call sites read unchanged.
+  const mint = (lib, contract, args) => txq.run(() => lib.mintTicket(contract, args));
+  const redeem = (lib, contract, tokenId) => txq.run(() => lib.redeemTicket(contract, tokenId));
   const activeLib = chainV6 ? ticklorev6 : (chainV5 ? ticklorev5 : (chainV4 ? ticklorev4 : ticklorev3));
   const activeVersion = chainV6 ? 6 : (chainV5 ? 5 : (chainV4 ? 4 : 3));
   // A token's ids only mean anything on the contract that created it.
@@ -421,7 +428,7 @@ load();
         } else {
           if (!claims.reserve(row.code)) { failed.push({ code: row.code, error: "already being claimed" }); continue; }
           try {
-            const r = await lib.mintTicket(chain.contract, {
+            const r = await mint(lib, chain.contract, {
               eventId: details.onChainEventId,
               to: chain.signer.address,
               price: rec.priceCents || 0,
@@ -543,22 +550,30 @@ function survey(){
     .catch(function(){ out.textContent = 'Could not survey - wrong password?'; });
 }
 function wire(id, fn){ var b = document.getElementById(id); if (b) b.onclick = function(){ fn(b); }; }
+// Every button on this page sends a transaction from the same signer. Two
+// batches at once collide on the nonce and one mint is thrown away, so only
+// one runs at a time 2014 disabling the button that was pressed is not enough.
+function lock(on){
+  ['b-attended','b-sold','b-unstick'].forEach(function(id){
+    var b = document.getElementById(id); if (b) b.disabled = !!on;
+  });
+}
 function say(cls, msg){
   var l = document.getElementById('log');
   l.innerHTML += '<div class="' + cls + '">' + esc(msg) + '</div>';
   l.scrollIntoView({ block: 'end' });
 }
 function unstick(b){
-  b.disabled = true;
+  lock(true);
   fetch('/admin/finish/' + encodeURIComponent(KEY) + '/unstick', { method:'POST', headers:H(), body:'{}' })
     .then(function(r){ return r.json(); })
     .then(function(d){ say('ok', 'Released ' + (d.released || 0) + '.'); survey(); })
-    .catch(function(){ b.disabled = false; say('bad', 'Could not release.'); });
+    .catch(function(){ lock(false); say('bad', 'Could not release.'); });
 }
 // Small batches on purpose: each mint is a chain transaction, and one long
 // request that times out leaves the screen lying about what happened.
 function run(b, scope){
-  b.disabled = true;
+  lock(true);
   var total = 0;
   (function step(){
     fetch('/admin/finish/' + encodeURIComponent(KEY), {
@@ -566,7 +581,7 @@ function run(b, scope){
     })
       .then(function(r){ return r.json(); })
       .then(function(d){
-        if (!d.ok) { say('bad', d.error || 'Stopped.'); b.disabled = false; return; }
+        if (!d.ok) { say('bad', d.error || 'Stopped.'); lock(false); return; }
         (d.minted || []).forEach(function(m){ total++; say('ok', 'minted ' + m.code + ' -> #' + m.tokenId); });
         (d.failed || []).forEach(function(f){ say('bad', 'failed ' + f.code + ': ' + f.error); });
         if (d.remaining > 0 && (d.minted || []).length > 0) { say('', d.remaining + ' to go...'); step(); }
@@ -576,7 +591,7 @@ function run(b, scope){
           survey();
         }
       })
-      .catch(function(){ say('bad', 'Lost the server. Press again to resume.'); b.disabled = false; });
+      .catch(function(){ say('bad', 'Lost the server. Press again to resume.'); lock(false); });
   })();
 }
 if (KEY) survey(); else pickEvent();
@@ -902,7 +917,7 @@ q.addEventListener('input', function(){ clearTimeout(t); t = setTimeout(go, 220)
         const mintChain = chainByVersion[details.onChainVersion] || chainV3;
         const mintLib = libByVersion[details.onChainVersion] || ticklorev3;
         if (!mintChain) throw new Error("This event's contract isn't configured right now.");
-        const r = await mintLib.mintTicket(mintChain.contract, {
+        const r = await mint(mintLib, mintChain.contract, {
           eventId: details.onChainEventId,
           to,
           price: rec.priceCents || 0, // what the buyer pays the organizer; 0 renders "Free"
@@ -1034,7 +1049,7 @@ q.addEventListener('input', function(){ clearTimeout(t); t = setTimeout(go, 220)
       if (!redeemChain) throw new Error("Check-in isn't available right now.");
 
       try {
-        await redeemLib.redeemTicket(redeemChain.contract, rec.tokenId);
+        await redeem(redeemLib, redeemChain.contract, rec.tokenId);
       } catch (err) {
         // The chain is the truth: if it says already redeemed, mirror and accept.
         if (/already redeemed/i.test(String(err?.shortMessage || err?.reason || err?.message || ""))) {
@@ -1119,7 +1134,7 @@ q.addEventListener('input', function(){ clearTimeout(t); t = setTimeout(go, 220)
       // ownership later from /wallet.
       if (!claims.reserve(code)) { console.log(`  · ${code} already being claimed; skipping mint`); return; }
       try {
-        const r = await lib.mintTicket(chain.contract, {
+        const r = await mint(lib, chain.contract, {
           eventId: details.onChainEventId,
           to: chain.signer.address,
           price: rec.priceCents || 0,
@@ -1139,7 +1154,7 @@ q.addEventListener('input', function(){ clearTimeout(t); t = setTimeout(go, 220)
     }
 
     try {
-      await lib.redeemTicket(chain.contract, tokenId);
+      await redeem(lib, chain.contract, tokenId);
       claims.markRedeemed(code);
       console.log(`  ✓ door redeem ${code} → #${tokenId}`);
     } catch (e) {
