@@ -396,6 +396,22 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
     border:1px solid var(--line);color:var(--parchment);padding:11px 13px;border-radius:6px;font-size:.95rem}
   .add textarea{min-height:100px;resize:vertical}
   .add input[type=file]{margin-top:4px;color:var(--sage);width:100%}
+  /* The control a browser draws for a file input is a small grey button
+     that guests look straight past. The dashed panel is the tap target;
+     the real input is tucked away behind it. */
+  .picker{display:block;border:1.5px dashed var(--line);border-radius:12px;padding:22px 16px;
+    text-align:center;cursor:pointer;background:var(--field);margin-top:4px;
+    text-transform:none;letter-spacing:0;font-family:inherit;font-size:inherit;
+    transition:border-color .15s,background .15s}
+  .picker:hover,.picker:focus-within{border-color:var(--gold);background:rgba(201,162,39,.07)}
+  .picker__big{font-size:1.05rem;color:var(--gold-bright);margin-bottom:5px}
+  .picker__hint{font-size:.8rem;color:rgba(241,233,221,.55);line-height:1.5}
+  .add input[type=file].tucked{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  .pcount{font-size:.82rem;color:var(--sage);margin-top:9px;line-height:1.5;text-align:center}
+  .again{background:transparent;border:1px solid var(--gold);color:var(--gold-bright);
+    border-radius:8px;padding:11px 18px;cursor:pointer;font-size:.95rem;margin-top:14px;width:100%}
+  .again:hover{background:rgba(201,162,39,.1)}
+  .add .msg.ok{color:var(--sage)}
   .add .tabs{display:flex;gap:8px;max-width:440px;margin:16px auto 0}
   .add .tabs button{flex:1;padding:9px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--parchment);cursor:pointer;font-size:.86rem}
   .add .tabs button.on{background:var(--gold);color:var(--ink-deep);border-color:var(--gold);font-weight:600}
@@ -454,10 +470,16 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
           <button id="t-letter" onclick="setKind('letter')">A few words</button>
         </div>
         <div id="k-photo">
-          <label>Photo</label>
-          <input type="file" id="s-file" accept="image/*">
-          <label>Caption (optional)</label>
-          <input type="text" id="s-title" maxlength="80" placeholder="Cousins, reunited">
+          <label class="picker" for="s-file">
+            <div class="picker__big">&#128247; Choose your photos</div>
+            <div class="picker__hint">Tap here to pick from your phone.<br>You can choose as many as you like at once.</div>
+          </label>
+          <input type="file" class="tucked" id="s-file" accept="image/*" multiple onchange="countPhotos()">
+          <div class="pcount" id="s-count"></div>
+          <div id="s-cap-wrap">
+            <label>Caption (optional)</label>
+            <input type="text" id="s-title" maxlength="80" placeholder="Cousins, reunited">
+          </div>
         </div>
         <div id="k-letter" style="display:none">
           <label>Your words</label>
@@ -473,6 +495,7 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
         </div>
         <button class="send" id="s-send" onclick="submitMemory()">Send to the curator</button>
         <div class="msg" id="s-msg"></div>
+        <div id="again-wrap"></div>
       </div>
     </div>` : ""}
 
@@ -616,6 +639,50 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
       btn.disabled = false; btn.textContent = 'Verify';
     }
 
+    /* A phone photo runs 3-8MB. The server caps at 8MB, so the biggest ones
+       were refused outright, and on hotel wifi even a 5MB upload takes long
+       enough that a guest assumes it broke. Shrink before sending: 2000px is
+       far past anything the gallery shows. */
+    function shrinkPhoto(file){
+      return new Promise(function(resolve, reject){
+        var url = URL.createObjectURL(file);
+        var img = new Image();
+        img.onload = function(){
+          URL.revokeObjectURL(url);
+          var max = 2000, w = img.naturalWidth, h = img.naturalHeight;
+          if (!w || !h) { reject(new Error('came through empty')); return; }
+          var scale = Math.min(1, max / Math.max(w, h));
+          var c = document.createElement('canvas');
+          c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          try { resolve(c.toDataURL('image/jpeg', 0.85)); }
+          catch (e) { reject(new Error('could not be read')); }
+        };
+        img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('is not a picture this phone can open')); };
+        img.src = url;
+      });
+    }
+    function countPhotos(){
+      var n = (document.getElementById('s-file').files || []).length;
+      document.getElementById('s-count').textContent =
+        n === 0 ? '' : (n === 1 ? 'One photo ready to send.' : n + ' photos ready to send.');
+      var cap = document.getElementById('s-cap-wrap');
+      if (cap) cap.style.display = n > 1 ? 'none' : 'block';
+    }
+    /* Nobody should have to reload the page to add a second memory. */
+    function addAnother(){
+      var t = document.getElementById('s-title'); if (t) t.value = '';
+      var ta = document.getElementById('s-text'); if (ta) ta.value = '';
+      document.getElementById('s-file').value = '';
+      countPhotos();
+      var m = document.getElementById('s-msg'); m.className = 'msg'; m.textContent = '';
+      document.getElementById('again-wrap').innerHTML = '';
+      document.getElementById('add-form').style.display = 'block';
+    }
+    function offerAnother(label){
+      document.getElementById('again-wrap').innerHTML =
+        '<button class="again" onclick="addAnother()">+ ' + label + '</button>';
+    }
     function submitMemory(){
       var m = document.getElementById('s-msg'); m.className = 'msg'; m.textContent = '';
       var btn = document.getElementById('s-send');
@@ -630,19 +697,46 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
         }).then(function(r){ return r.json(); }).then(function(d){
           btn.disabled = false; btn.textContent = 'Send to the curator';
           if (d.ok) {
-            document.getElementById('add-form').style.display = 'none';
-            document.getElementById('add-cta').style.display = 'block';
-            document.getElementById('add-cta').innerHTML = '<div class="add__note" style="font-size:.95rem;color:var(--sage)">Sent \\u2713 &nbsp;Your memory is with the curator — it appears here once it\\u2019s approved. Thank you for adding to the story.</div>';
+            m.className = 'msg ok';
+            m.textContent = 'Sent ' + String.fromCharCode(10003) + '  Your words are with the curator. They appear here once approved.';
+            var ta = document.getElementById('s-text'); if (ta) ta.value = '';
+            offerAnother('Add something else');
           } else { m.className = 'msg err'; m.textContent = d.error || 'Could not send.'; }
         }).catch(function(){ btn.disabled = false; btn.textContent = 'Send to the curator'; m.className = 'msg err'; m.textContent = 'Could not reach the server.'; });
       }
       if (KIND === 'photo') {
-        var f = document.getElementById('s-file').files[0];
-        if (!f) { m.className = 'msg err'; m.textContent = 'Choose a photo first.'; return; }
-        if (f.size > 8 * 1024 * 1024) { m.className = 'msg err'; m.textContent = 'Photos are capped at 8 MB for now.'; return; }
-        var reader = new FileReader();
-        reader.onload = function(){ body.imageData = reader.result; body.title = document.getElementById('s-title').value; send(); };
-        reader.readAsDataURL(f);
+        var files = Array.prototype.slice.call(document.getElementById('s-file').files || []);
+        if (!files.length) { m.className = 'msg err'; m.textContent = 'Choose a photo first.'; return; }
+        var only = files.length === 1 ? document.getElementById('s-title').value : '';
+        var sent = 0, failed = [];
+        btn.disabled = true;
+        (function next(n){
+          if (n >= files.length) {
+            btn.disabled = false; btn.textContent = 'Send to the curator';
+            if (failed.length) { m.className = 'msg err'; m.textContent = failed.join(' '); }
+            else { m.className = 'msg ok'; m.textContent = 'Sent ' + String.fromCharCode(10003) + '  ' +
+              (sent === 1 ? 'Your photo is' : sent + ' photos are') + ' with the curator. They appear here once approved.'; }
+            document.getElementById('s-file').value = '';
+            var t = document.getElementById('s-title'); if (t) t.value = '';
+            countPhotos();
+            offerAnother('Add more photos');
+            return;
+          }
+          btn.textContent = files.length > 1 ? ('Sending ' + (n + 1) + ' of ' + files.length + '...') : 'Sending...';
+          shrinkPhoto(files[n]).then(function(dataUrl){
+            var one = {}; for (var k in body) one[k] = body[k];
+            one.imageData = dataUrl; one.title = only;
+            return fetch('/vault/' + encodeURIComponent(VKEY) + '/submit', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(one)
+            }).then(function(r){ return r.json(); });
+          }).then(function(d){
+            if (d && d.ok) sent++; else failed.push(files[n].name + ': ' + ((d && d.error) || 'did not send.'));
+            next(n + 1);
+          }).catch(function(err){
+            failed.push(files[n].name + ' ' + ((err && err.message) || 'did not send.'));
+            next(n + 1);
+          });
+        })(0);
       } else {
         body.text = document.getElementById('s-text').value;
         if (!body.text.trim()) { m.className = 'msg err'; m.textContent = 'A memory needs some words.'; return; }
