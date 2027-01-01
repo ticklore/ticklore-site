@@ -316,8 +316,13 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
      does not print it again, and nothing is laid over the image. The date
      line stays live underneath, because baked-in type that size is
      unreadable on a phone. */
-  .vhero--banner{padding:0 0 clamp(18px,3.5vw,28px)}
-  .vbanner{display:block;width:100%;height:auto}
+  /* The poster keeps to the same column as the photographs below it.
+     Run full-bleed it was wider than everything else on the page and
+     swamped the night it was meant to introduce. 996px is .vault's
+     1040px less its 22px gutters, so the edges line up exactly. */
+  .vhero--banner{padding:clamp(20px,3vw,30px) 22px clamp(18px,3.5vw,28px)}
+  .vbanner{display:block;width:100%;max-width:996px;height:auto;margin:0 auto;
+    border-radius:10px;box-shadow:0 26px 60px -30px rgba(0,0,0,.85)}
   .vhero--banner .hero__tag{margin-top:clamp(16px,3vw,24px);margin-bottom:8px}
   .hero__tag{font-family:'IBM Plex Mono',monospace;font-size:.72rem;letter-spacing:.26em;
     text-transform:uppercase;color:var(--gold);margin-bottom:16px}
