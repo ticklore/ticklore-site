@@ -24,7 +24,18 @@ const path = require("path");
 const crypto = require("crypto");
 
 const FILE = process.env.VAULT_STORE || path.join(__dirname, "..", "vault.json");
-const MEDIA_DIR = process.env.VAULT_MEDIA || path.join(__dirname, "..", "vault-media");
+/** Where the photographs themselves live.
+ *  NOT beside the code: Render replaces the app directory on every deploy,
+ *  which silently erased published photos while their records in vault.json
+ *  survived on the disk. Default to the folder VAULT_STORE already points
+ *  at, so the pictures land on the persistent disk with the records.
+ */
+const MEDIA_DIR =
+  process.env.VAULT_MEDIA ||
+  path.join(
+    path.dirname(process.env.VAULT_STORE || path.join(__dirname, "..", "vault.json")),
+    "vault-media"
+  );
 
 function read() {
   try {

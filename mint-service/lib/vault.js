@@ -913,6 +913,7 @@ function consolePage(key) {
     padding:11px 13px;border-radius:6px;font-size:.96rem}
   textarea{min-height:110px;resize:vertical}
   input[type=file]{margin-top:4px;color:var(--sage)}
+  .fcount{font-size:.76rem;color:var(--sage);margin-top:7px;line-height:1.5}
   .go{width:100%;margin-top:18px;background:var(--gold);color:var(--ink-deep);border:0;border-radius:6px;
     padding:13px;font-weight:600;font-size:.98rem;cursor:pointer}
   .go:disabled{opacity:.6;cursor:wait}
@@ -970,8 +971,9 @@ function consolePage(key) {
   </div>
 
   <div id="pane-photo">
-    <label>Photo</label>
-    <input type="file" id="f-file" accept="image/*">
+    <label>Photos</label>
+    <input type="file" id="f-file" accept="image/*" multiple onchange="countFiles()">
+    <div class="fcount" id="f-count">Pick as many as you like &mdash; they go up one after another.</div>
     <label>Caption (optional)</label>
     <input type="text" id="f-ptitle" maxlength="80" placeholder="The whole family, one frame">
     <label>Credit (optional)</label>
@@ -1007,8 +1009,16 @@ function consolePage(key) {
         document.getElementById('gate').classList.add('hidden');
         document.getElementById('main').style.display = 'block';
         document.getElementById('title').textContent = 'Vault — ' + d.name;
-        document.getElementById('sub').innerHTML = 'Curating the memory vault · <a href="/vault/' + encodeURIComponent(KEY) + '" target="_blank">view the public page &rarr;</a>';
+        // Link to the page a guest would actually reach: while the vault is
+        // private the bare path serves the deliberate 404, so carry the token.
+        document.getElementById('sub').innerHTML = 'Curating the memory vault · <a href="' +
+          guestUrl(d.visibility || 'private', d.vaultToken || '') +
+          '" target="_blank">view the page your guests see &rarr;</a>';
         renderList(d.entries);
+        // unlock() renders the list itself, so without this the visibility
+        // control and the guest link stayed blank until something was published.
+        paintVis(d);
+        countFiles();
       })
       .catch(function(){ document.getElementById('gerr').textContent = 'Wrong password (or event not found).'; });
   }
@@ -1098,12 +1108,9 @@ function consolePage(key) {
       if (!body.text.trim()) { msg.className = 'msg err'; msg.textContent = 'A letter needs some words.'; return; }
       send(body);
     } else {
-      var f = document.getElementById('f-file').files[0];
-      if (!f) { msg.className = 'msg err'; msg.textContent = 'Choose a photo first.'; return; }
-      if (f.size > 8 * 1024 * 1024) { msg.className = 'msg err'; msg.textContent = 'Photos are capped at 8 MB for now.'; return; }
-      var reader = new FileReader();
-      reader.onload = function(){ body.imageData = reader.result; body.title = document.getElementById('f-ptitle').value; body.credit = document.getElementById('f-pcredit').value; send(body); };
-      reader.readAsDataURL(f);
+      var files = Array.prototype.slice.call(document.getElementById('f-file').files || []);
+      if (!files.length) { msg.className = 'msg err'; msg.textContent = 'Choose at least one photo.'; return; }
+      uploadMany(files);
     }
     function send(payload){
       btn.disabled = true; btn.textContent = 'Publishing…';
@@ -1118,6 +1125,95 @@ function consolePage(key) {
           refresh();
         } else { msg.className = 'msg err'; msg.textContent = d.error || 'Could not publish.'; }
       }).catch(function(){ btn.disabled = false; btn.textContent = 'Publish to the vault'; msg.className = 'msg err'; msg.textContent = 'Could not reach the server.'; });
+    }
+  }
+
+
+  // A phone photo is 3-5 MB and the store refuses anything over 8 MB, so
+  // shrink in the browser first. The longest edge goes to 2000px, which is
+  // still more than any screen shows, and the file drops to a few hundred KB.
+  function shrink(file){
+    return new Promise(function(resolve, reject){
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function(){
+        URL.revokeObjectURL(url);
+        var max = 2000, w = img.naturalWidth, h = img.naturalHeight;
+        if (!w || !h) { reject(new Error("came through empty")); return; }
+        var scale = Math.min(1, max / Math.max(w, h));
+        var c = document.createElement("canvas");
+        c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        try { resolve(c.toDataURL("image/jpeg", 0.85)); }
+        catch (e) { reject(new Error("could not be converted")); }
+      };
+      img.onerror = function(){
+        URL.revokeObjectURL(url);
+        reject(new Error("is not an image this browser can open"));
+      };
+      img.src = url;
+    });
+  }
+
+  // One request per photo. A 40-photo batch in a single body would blow the
+  // limit, and a single unreadable file would take the whole batch with it;
+  // this way a bad one is named and the rest still land.
+  function uploadMany(files){
+    var btn = document.getElementById("go");
+    var msg = document.getElementById("msg");
+    var tick = String.fromCharCode(10003);
+    var credit = document.getElementById("f-pcredit").value;
+    // A caption describes one picture; across a batch it would be wrong on
+    // all but one. Captions for a batch are added afterwards, one at a time.
+    var title = files.length === 1 ? document.getElementById("f-ptitle").value : "";
+    var done = 0, failed = [];
+    btn.disabled = true;
+    (function next(n){
+      if (n >= files.length) {
+        btn.disabled = false; btn.textContent = "Publish to the vault";
+        if (failed.length) {
+          msg.className = "msg err";
+          msg.textContent = done + " published, " + failed.length + " skipped - " + failed.join("; ");
+        } else {
+          msg.className = "msg ok";
+          msg.textContent = done + (done === 1 ? " photo published " : " photos published ") + tick;
+        }
+        ["f-file","f-ptitle","f-pcredit"].forEach(function(id){
+          var el = document.getElementById(id); if (el) el.value = "";
+        });
+        countFiles(); refresh();
+        return;
+      }
+      var file = files[n];
+      btn.textContent = "Publishing " + (n + 1) + " of " + files.length + "...";
+      msg.className = "msg"; msg.textContent = file.name;
+      shrink(file).then(function(dataUrl){
+        return fetch("/admin/vault/" + encodeURIComponent(KEY) + "/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-admin-password": PW },
+          body: JSON.stringify({ type: "photo", imageData: dataUrl, title: title, credit: credit })
+        }).then(function(r){ return r.json(); }).then(function(d){
+          if (d.ok) { done++; } else { failed.push(file.name + " (" + (d.error || "refused") + ")"); }
+        });
+      }).catch(function(e){
+        failed.push(file.name + " (" + (e && e.message ? e.message : "failed") + ")");
+      }).then(function(){ next(n + 1); });
+    })(0);
+  }
+
+  function countFiles(){
+    var el = document.getElementById("f-file");
+    var n = (el && el.files) ? el.files.length : 0;
+    var c = document.getElementById("f-count");
+    if (c) {
+      c.textContent = n === 0 ? "Pick as many as you like - they go up one after another."
+        : n === 1 ? "1 photo ready." : n + " photos ready.";
+    }
+    var t = document.getElementById("f-ptitle");
+    if (t) {
+      t.disabled = n > 1;
+      t.placeholder = n > 1 ? "Add captions afterwards, one photo at a time"
+                            : "The whole family, one frame";
     }
   }
 

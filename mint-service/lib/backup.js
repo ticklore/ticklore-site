@@ -41,7 +41,13 @@ function storeFiles() {
 }
 
 function mediaDir() {
-  const dir = process.env.VAULT_MEDIA || path.join(__dirname, "..", "vault-media");
+  // Keep in step with vault-store.js: the photos sit beside vault.json.
+  const dir =
+    process.env.VAULT_MEDIA ||
+    path.join(
+      path.dirname(process.env.VAULT_STORE || path.join(__dirname, "..", "vault.json")),
+      "vault-media"
+    );
   return fs.existsSync(dir) ? dir : null;
 }
 
