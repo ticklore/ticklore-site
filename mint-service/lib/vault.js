@@ -1114,6 +1114,38 @@ function consolePage(key) {
     document.getElementById('f-vis').value = vis;
     document.getElementById('vis-url').textContent = guestUrl(vis, d.vaultToken || '');
   }
+  /** A poster is not a photograph. shrink() re-encodes to JPEG at 0.85 and
+   *  caps at 2000px, which is right for a guest's snapshot and wrong for
+   *  hard-edged type on black: it rings around every letter. So send the
+   *  file untouched when it is already a sensible size, and re-encode only
+   *  when it is genuinely too big, at a gentler quality. */
+  function prepBanner(file){
+    var MAX = 2400, ASIS = 4000000;
+    return new Promise(function(resolve, reject){
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function(){
+        var w = img.naturalWidth, h = img.naturalHeight;
+        if (!w || !h) { URL.revokeObjectURL(url); reject(new Error('came through empty')); return; }
+        if (Math.max(w, h) <= MAX && file.size <= ASIS) {
+          var fr = new FileReader();
+          fr.onload = function(){ URL.revokeObjectURL(url); resolve(fr.result); };
+          fr.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('could not be read')); };
+          fr.readAsDataURL(file);
+          return;
+        }
+        URL.revokeObjectURL(url);
+        var scale = Math.min(1, MAX / Math.max(w, h));
+        var c = document.createElement('canvas');
+        c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        try { resolve(c.toDataURL('image/jpeg', 0.92)); }
+        catch (e) { reject(new Error('could not be converted')); }
+      };
+      img.onerror = function(){ URL.revokeObjectURL(url); reject(new Error('is not an image this browser can open')); };
+      img.src = url;
+    });
+  }
   function paintBanner(d){
     var box = document.getElementById('b-now');
     if (d.bannerUrl) { box.innerHTML = ''; var im = new Image(); im.src = d.bannerUrl; im.alt = 'Current header'; box.appendChild(im); }
@@ -1124,7 +1156,7 @@ function consolePage(key) {
     var file = (document.getElementById('f-banner').files || [])[0];
     if (!file) { msg.className = 'msg err'; msg.textContent = 'Choose an image first.'; return; }
     msg.className = 'msg'; msg.textContent = 'Reading the image...';
-    shrink(file).then(function(dataUrl){
+    prepBanner(file).then(function(dataUrl){
       msg.textContent = 'Uploading...';
       return fetch('/admin/vault/' + encodeURIComponent(KEY) + '/banner', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': PW },
