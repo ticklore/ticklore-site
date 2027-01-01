@@ -326,6 +326,264 @@ load();
   });
 
   /**
+   * FINISHING THE NIGHT — mint the keepsakes nobody claimed.
+   *
+   * A pilot ends with a long tail: people who paid, came, danced, and never
+   * once opened the email. Their ticket is real and their seat was real; only
+   * the keepsake is missing. This walks that tail and mints it for them.
+   *
+   * Two populations, deliberately separate:
+   *   attended — attendedAt is set but no tokenId. Their door settle never
+   *              finished. Re-running settleAdmission mints AND stamps
+   *              ADMITTED, which is what the night actually was.
+   *   sold     — paid or rostered, never came, never claimed. Mint only. No
+   *              stamp: they were not there, and the keepsake should not say
+   *              they were.
+   *
+   * Survey is read-only. Nothing mints until someone presses a button, and
+   * then only in small batches so a slow chain cannot time out a request and
+   * leave the ledger guessing.
+   */
+  function finishSurvey(key) {
+    const out = { attended: [], sold: [], stuck: [], done: 0, dormant: 0, total: 0 };
+    for (const c of claims.listByEvent(key)) {
+      out.total++;
+      if (c.tokenId) { out.done++; continue; }
+      if (c.status === "claiming") { out.stuck.push(c.code); continue; }
+      // Never sold: a printed card that the desk never activated is paper,
+      // not a guest. Minting it would invent an attendee.
+      const channel = c.channel || "print";
+      const isSold =
+        channel === "roster" ||
+        (channel === "online" && !!c.assignedTo) ||
+        (channel === "print" && c.active !== false);
+      if (!isSold) { out.dormant++; continue; }
+      const row = { code: c.code, who: c.email || c.assignedTo || c.label || "", channel };
+      if (c.attendedAt || c.redeemedAt) out.attended.push(row);
+      else out.sold.push(row);
+    }
+    return out;
+  }
+
+  app.get("/admin/finish/:key", checkPassword, async (req, res) => {
+    const e = events.get(req.params.key);
+    if (!e) return res.status(404).json({ ok: false, error: "No such event." });
+    const survey = finishSurvey(req.params.key);
+    let gasEth = null;
+    try {
+      const { formatEther } = require("ethers");
+      const ch = chainByVersion[e.onChainVersion] || activeChain;
+      if (ch) gasEth = Number(formatEther(await ch.provider.getBalance(ch.signer.address))).toFixed(6);
+    } catch (_) { gasEth = null; }
+    res.json({ ok: true, event: e.name, gasEth, ...survey });
+  });
+
+  app.post("/admin/finish/:key", express.json(), checkPassword, async (req, res) => {
+    const key = req.params.key;
+    const details = events.get(key);
+    if (!details) return res.status(404).json({ ok: false, error: "No such event." });
+    if (!details.onChainEventId) return res.status(400).json({ ok: false, error: "This event has no on-chain id." });
+
+    const scope = String((req.body && req.body.scope) || "");
+    if (scope !== "attended" && scope !== "sold") {
+      return res.status(400).json({ ok: false, error: "scope must be attended or sold." });
+    }
+    const limit = Math.min(Math.max(Number((req.body && req.body.limit) || 5), 1), 20);
+
+    const chain = chainByVersion[details.onChainVersion] || chainV3;
+    const lib = libByVersion[details.onChainVersion] || ticklorev3;
+    if (!chain) return res.status(400).json({ ok: false, error: "No chain configured for this event's contract." });
+
+    // Stop before the tank runs dry rather than halfway through a batch: a
+    // failed mint costs a retry, but a run that dies mid-list costs trust in
+    // the numbers on the screen.
+    try {
+      const { formatEther } = require("ethers");
+      const eth = Number(formatEther(await chain.provider.getBalance(chain.signer.address)));
+      if (eth < 0.0002) {
+        return res.status(400).json({ ok: false, error: `Gas too low (${eth.toFixed(6)} ETH). Top up the minter first.` });
+      }
+    } catch (_) { /* if we cannot read it, try anyway and let the mint speak */ }
+
+    const queue = finishSurvey(key)[scope].slice(0, limit);
+    const minted = [], failed = [];
+
+    for (const row of queue) {
+      const rec = claims.get(row.code);
+      if (!rec || rec.tokenId) continue;
+      try {
+        if (scope === "attended") {
+          // Exactly what the door would have done, finished late.
+          await settleAdmission(row.code, rec.label || "");
+          const after = claims.get(row.code);
+          if (after && after.tokenId) minted.push({ code: row.code, tokenId: after.tokenId });
+          else failed.push({ code: row.code, error: "settle did not produce a ticket" });
+        } else {
+          if (!claims.reserve(row.code)) { failed.push({ code: row.code, error: "already being claimed" }); continue; }
+          try {
+            const r = await lib.mintTicket(chain.contract, {
+              eventId: details.onChainEventId,
+              to: chain.signer.address,
+              price: rec.priceCents || 0,
+              buyerName: "",
+              inscription: "",
+              sponsorRef: rec.sponsorRef,
+              sectionRef: rec.sectionRef || 0,
+            });
+            claims.finalize(row.code, { email: rec.assignedTo || rec.email || "", tokenId: r.tokenId, address: null });
+            minted.push({ code: row.code, tokenId: r.tokenId });
+            console.log(`  \u2713 finish mint ${row.code} \u2192 #${r.tokenId}`);
+          } catch (err) {
+            claims.release(row.code);
+            failed.push({ code: row.code, error: err.message });
+            console.error(`  \u26a0 finish mint failed for ${row.code}: ${err.message}`);
+          }
+        }
+      } catch (err) {
+        failed.push({ code: row.code, error: err.message });
+      }
+    }
+
+    const after = finishSurvey(key);
+    res.json({ ok: true, minted, failed, remaining: after[scope].length });
+  });
+
+  /** Release codes a crashed attempt left mid-claim, so they can mint again. */
+  app.post("/admin/finish/:key/unstick", express.json(), checkPassword, (req, res) => {
+    const stuck = finishSurvey(req.params.key).stuck;
+    for (const code of stuck) claims.release(code);
+    res.json({ ok: true, released: stuck.length });
+  });
+
+  /** The face for the finisher. Survey first, always; minting is a button. */
+  app.get("/admin/finish", (req, res) => {
+    res.type("html").send(`<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Finish the night</title>
+<style>
+  :root{--ink:#0E262B;--deep:#081619;--gold:#C9A227;--bright:#E3C25E;--paper:#F1E9DD;--sage:#7FB3A6;--line:rgba(241,233,221,.16)}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--deep);color:var(--paper);font:16px/1.55 system-ui,sans-serif;padding:20px;max-width:760px}
+  h1{font-size:1.25rem;margin:0 0 4px}
+  .sub{color:rgba(241,233,221,.6);font-size:.88rem;margin-bottom:18px}
+  .card{border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:14px;background:var(--ink)}
+  .n{font-size:1.9rem;font-weight:600;line-height:1.1}
+  .lbl{font-size:.82rem;color:rgba(241,233,221,.62)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:14px}
+  button{font:inherit;margin-top:12px;padding:12px 16px;border-radius:9px;cursor:pointer;width:100%;
+    border:1px solid rgba(201,162,39,.55);background:rgba(201,162,39,.12);color:var(--bright)}
+  button:disabled{opacity:.5;cursor:default}
+  .log{font:12.5px/1.6 ui-monospace,monospace;color:rgba(241,233,221,.72);margin-top:12px;white-space:pre-wrap;word-break:break-all}
+  .ok{color:var(--sage)} .bad{color:#E89090} .warn{color:#E3A55E}
+  a{color:var(--bright)}
+</style>
+<h1>Finish the night</h1>
+<div class="sub">Mint the keepsakes nobody claimed. Survey first &mdash; nothing is minted until you press a button.</div>
+<div id="out">Loading&hellip;</div>
+<script>
+var PW = sessionStorage.getItem('tl_admin_pw') || prompt('Admin password');
+if (PW) sessionStorage.setItem('tl_admin_pw', PW);
+var KEY = new URLSearchParams(location.search).get('key') || '';
+var out = document.getElementById('out');
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function H(){ return { 'Content-Type':'application/json', 'x-admin-password': PW }; }
+
+function pickEvent(){
+  fetch('/admin/events', { headers: { 'x-admin-password': PW } })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      var evs = (d && d.events) || [];
+      if (!evs.length) { out.textContent = 'No events found.'; return; }
+      out.innerHTML = '<div class="card">Pick an event:<br>' + evs.map(function(e){
+        return '<div style="margin-top:9px"><a href="?key=' + encodeURIComponent(e.key) + '">' + esc(e.name) + '</a></div>';
+      }).join('') + '</div>';
+    })
+    .catch(function(){ out.textContent = 'Could not load events - wrong password?'; });
+}
+
+function survey(){
+  out.textContent = 'Loading...';
+  fetch('/admin/finish/' + encodeURIComponent(KEY), { headers: H() })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (!d.ok) { out.textContent = d.error || 'Could not survey.'; return; }
+      var gas = d.gasEth == null ? 'unknown' : d.gasEth + ' ETH';
+      var low = d.gasEth != null && Number(d.gasEth) < 0.0005;
+      out.innerHTML =
+        '<div class="card"><div style="font-weight:600;margin-bottom:12px">' + esc(d.event) + '</div>' +
+        '<div class="grid">' +
+          '<div><div class="n ok">' + d.done + '</div><div class="lbl">keepsakes made</div></div>' +
+          '<div><div class="n">' + d.attended.length + '</div><div class="lbl">came, no keepsake</div></div>' +
+          '<div><div class="n">' + d.sold.length + '</div><div class="lbl">paid, never came</div></div>' +
+          '<div><div class="n">' + d.dormant + '</div><div class="lbl">unsold cards</div></div>' +
+        '</div>' +
+        '<div class="lbl" style="margin-top:14px">Minter gas: <b class="' + (low ? 'warn' : 'ok') + '">' + gas + '</b>' +
+        (low ? ' &mdash; low, top up before a long run' : '') + '</div></div>' +
+
+        (d.stuck.length ? '<div class="card"><b class="warn">' + d.stuck.length + ' stuck mid-claim</b>' +
+          '<div class="lbl">A crashed attempt left these reserved. Release them before minting.</div>' +
+          '<button id="b-unstick">Release ' + d.stuck.length + '</button></div>' : '') +
+
+        (d.attended.length ? '<div class="card"><b>' + d.attended.length + ' came but have no keepsake</b>' +
+          '<div class="lbl">Their door check-in never finished minting. This mints it and stamps ADMITTED &mdash; what the night actually was.</div>' +
+          '<button id="b-attended">Finish these ' + d.attended.length + '</button></div>' : '') +
+
+        (d.sold.length ? '<div class="card"><b>' + d.sold.length + ' paid but never came</b>' +
+          '<div class="lbl">Mint only, no ADMITTED stamp &mdash; they were not there and the keepsake should not say they were.</div>' +
+          '<button id="b-sold">Mint these ' + d.sold.length + '</button></div>' : '') +
+
+        (!d.attended.length && !d.sold.length && !d.stuck.length
+          ? '<div class="card ok">Nothing left. Every sold ticket has its keepsake.</div>' : '') +
+        '<div class="log" id="log"></div>';
+
+      wire('b-unstick', unstick);
+      wire('b-attended', function(b){ run(b, 'attended'); });
+      wire('b-sold', function(b){ run(b, 'sold'); });
+    })
+    .catch(function(){ out.textContent = 'Could not survey - wrong password?'; });
+}
+function wire(id, fn){ var b = document.getElementById(id); if (b) b.onclick = function(){ fn(b); }; }
+function say(cls, msg){
+  var l = document.getElementById('log');
+  l.innerHTML += '<div class="' + cls + '">' + esc(msg) + '</div>';
+  l.scrollIntoView({ block: 'end' });
+}
+function unstick(b){
+  b.disabled = true;
+  fetch('/admin/finish/' + encodeURIComponent(KEY) + '/unstick', { method:'POST', headers:H(), body:'{}' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){ say('ok', 'Released ' + (d.released || 0) + '.'); survey(); })
+    .catch(function(){ b.disabled = false; say('bad', 'Could not release.'); });
+}
+// Small batches on purpose: each mint is a chain transaction, and one long
+// request that times out leaves the screen lying about what happened.
+function run(b, scope){
+  b.disabled = true;
+  var total = 0;
+  (function step(){
+    fetch('/admin/finish/' + encodeURIComponent(KEY), {
+      method:'POST', headers:H(), body: JSON.stringify({ scope: scope, limit: 5 })
+    })
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if (!d.ok) { say('bad', d.error || 'Stopped.'); b.disabled = false; return; }
+        (d.minted || []).forEach(function(m){ total++; say('ok', 'minted ' + m.code + ' -> #' + m.tokenId); });
+        (d.failed || []).forEach(function(f){ say('bad', 'failed ' + f.code + ': ' + f.error); });
+        if (d.remaining > 0 && (d.minted || []).length > 0) { say('', d.remaining + ' to go...'); step(); }
+        else {
+          say('ok', 'Done. ' + total + ' keepsake(s) made.');
+          if ((d.failed || []).length) say('warn', 'Some failed - press again to retry just those.');
+          survey();
+        }
+      })
+      .catch(function(){ say('bad', 'Lost the server. Press again to resume.'); b.disabled = false; });
+  })();
+}
+if (KEY) survey(); else pickEvent();
+</script>`);
+  });
+
+  /**
    * THE DOOR DESK. "I cannot find my ticket" is the most common thing that will
    * be said on the night, and until now the only answer was a CSV on somebody's
    * laptop. Search by email, stub label or code; resend the claim link; or walk
