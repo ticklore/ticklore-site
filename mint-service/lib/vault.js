@@ -180,6 +180,7 @@ function mountVault(app) {
     res.json({
       name: e.name, date: e.date,
       visibility: e.vaultVisibility || "private",
+      bannerUrl: e.bannerUrl || "",
       // Behind checkPassword already; the curator needs it to build the
       // guest link while the vault is still private.
       vaultToken: e.vaultToken || events.ensureVaultToken(req.params.key) || "",
@@ -206,6 +207,26 @@ function mountVault(app) {
 
   /** Open or close the plaque. The interior is untouched by this: holders
    *  still sign in, and a non-holder still sees nothing but the plaque. */
+  /** The header poster. setBanner only ever stored a URL, which is no use to
+   *  someone holding a JPEG, so an upload is saved beside the vault photos
+   *  on the persistent disk and the banner points at it. Pass url:null or
+   *  imageData:null to take it down. */
+  app.post("/admin/vault/:key/banner", express.json({ limit: "10mb" }), checkPassword, (req, res) => {
+    try {
+      const e = findEvent(req.params.key);
+      if (!e) return res.status(404).json({ ok: false, error: "No such event." });
+      const b = req.body || {};
+      let url = null;
+      if (b.imageData) url = "/vault-media/" + vaultStore.saveMedia(b.imageData);
+      else if (b.url) url = String(b.url);
+      const saved = events.setBanner(req.params.key, url);
+      console.log(saved ? "\u2713 banner set for " + req.params.key : "\u2713 banner cleared for " + req.params.key);
+      res.json({ ok: true, bannerUrl: saved });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err.message });
+    }
+  });
+
   app.post("/admin/vault/:key/visibility", express.json(), checkPassword, (req, res) => {
     const e = findEvent(req.params.key);
     if (!e) return res.status(404).json({ ok: false, error: "No such event." });
@@ -245,11 +266,9 @@ function vaultPage(e, entries, { vaultKey, privy, gated } = {}) {
   const holdersOnly = (e.vaultSubmissions || "open") === "holders";
   const canSubmit = !holdersOnly || !!privy; // holders-only needs Privy to verify
 
-  // The cover: a curator's pick if one is flagged, otherwise the first
-  // photograph. It stays in the gallery too — up here it is cropped and
-  // darkened under the title; down there it is itself.
-  const coverEntry = photos.find((p) => p.cover) || photos[0] || null;
-  const coverUrl = coverEntry ? `/vault-media/${esc(coverEntry.media)}` : "";
+  // No cover photograph up top any more. Cropping whichever picture
+  // happened to be first into a header band made the header a row of
+  // people's midsections. The hero uses the event's banner or nothing.
 
   const photoCards = photos.map((p) => `
       <figure class="ph">
@@ -292,11 +311,14 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
   .vhero--img::before{content:"";position:absolute;inset:0;z-index:-2;
     background-image:var(--cover);background-size:cover;background-position:center}
   .vhero--img::after{content:"";position:absolute;inset:0;z-index:-1;
-    background:linear-gradient(rgba(8,22,25,.45),rgba(8,22,25,.72) 55%,var(--ink-deep,#081619))}
-  /* Banner mode: the artwork already carries the title and date, so it runs
-     full-width, undimmed, with nothing printed over it. */
-  .vhero--banner{padding:0 0 clamp(20px,4vw,32px)}
+    background:linear-gradient(rgba(8,22,25,.58),rgba(8,22,25,.80) 55%,var(--ink-deep,#081619))}
+  /* Artwork mode: a poster already carries the event's name, so the page
+     does not print it again, and nothing is laid over the image. The date
+     line stays live underneath, because baked-in type that size is
+     unreadable on a phone. */
+  .vhero--banner{padding:0 0 clamp(18px,3.5vw,28px)}
   .vbanner{display:block;width:100%;height:auto}
+  .vhero--banner .hero__tag{margin-top:clamp(16px,3vw,24px);margin-bottom:8px}
   .hero__tag{font-family:'IBM Plex Mono',monospace;font-size:.72rem;letter-spacing:.26em;
     text-transform:uppercase;color:var(--gold);margin-bottom:16px}
   .hero__name{font-family:'Fraunces',serif;font-weight:600;font-size:clamp(2rem,6vw,3.4rem);
@@ -381,11 +403,11 @@ ${gated ? `<meta name="robots" content="noindex, nofollow">` : ""}
 <body>
   <nav class="vnav"><a href="/wallet">← Your keepsakes</a></nav>
 
-  <header class="vhero${e.bannerUrl ? " vhero--banner" : coverUrl ? " vhero--img" : ""}"${!e.bannerUrl && coverUrl ? ` style="--cover:url('${coverUrl}')"` : ""}>
+  <header class="vhero${e.bannerUrl ? " vhero--banner" : ""}">
     ${e.bannerUrl ? `<img class="vbanner" src="${esc(e.bannerUrl)}" alt="${esc(e.name)}">` : ""}
     <div class="hero__tag">The Memory Vault</div>
-    ${e.bannerUrl ? "" : `<div class="hero__name">${esc(e.name)}</div>
-    <div class="hero__meta">${e.venue ? esc(e.venue) : ""}${e.venue && e.date ? " · " : ""}${e.date ? formatDate(e.date) : ""}</div>`}
+    ${e.bannerUrl ? "" : `<div class="hero__name">${esc(e.name)}</div>`}
+    <div class="hero__meta">${e.venue ? esc(e.venue) : ""}${e.venue && e.date ? " · " : ""}${e.date ? formatDate(e.date) : ""}</div>
   </header>
 
   <main class="vault">
@@ -920,6 +942,8 @@ function consolePage(key) {
   .msg{min-height:1.3em;margin-top:10px;font-size:.9rem}
   .msg.err{color:#E38A8A}
   .msg.ok{color:var(--sage)}
+  .bnow{margin-bottom:10px}
+  .bnow img{display:block;width:100%;max-width:420px;border-radius:6px;border:1px solid var(--line)}
   .vis{border:1px solid var(--line);border-radius:8px;padding:14px 15px;margin-bottom:20px;background:var(--field)}
   .vis__label{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:var(--gold);margin-bottom:10px}
   .vis select{width:100%;background:var(--ink-deep);border:1px solid var(--line);color:var(--parchment);
@@ -963,6 +987,18 @@ function consolePage(key) {
     <div class="vis__link">The link to give your guests
       <code id="vis-url">&mdash;</code>
       <button onclick="copyUrl()">Copy link</button></div>
+  </div>
+
+  <div class="vis">
+    <div class="vis__label">The header across the top of the vault</div>
+    <div class="bnow" id="b-now">&mdash;</div>
+    <input type="file" id="f-banner" accept="image/*">
+    <button class="go" onclick="saveBanner()">Use this image</button>
+    <button onclick="clearBanner()">Remove</button>
+    <div class="msg" id="b-msg"></div>
+    <div class="vis__link">A poster works best at about 2400px wide and no taller
+      than half its width. The vault prints the date underneath it, so artwork
+      that already carries the date is fine.</div>
   </div>
 
   <div class="tabs">
@@ -1017,7 +1053,7 @@ function consolePage(key) {
         renderList(d.entries);
         // unlock() renders the list itself, so without this the visibility
         // control and the guest link stayed blank until something was published.
-        paintVis(d);
+        paintVis(d); paintBanner(d);
         countFiles();
       })
       .catch(function(){ document.getElementById('gerr').textContent = 'Wrong password (or event not found).'; });
@@ -1064,7 +1100,7 @@ function consolePage(key) {
 
   function refresh(){
     fetch('/admin/vault/' + encodeURIComponent(KEY) + '/entries', { headers: { 'x-admin-password': PW } })
-      .then(function(r){ return r.json(); }).then(function(d){ renderList(d.entries || []); paintVis(d); });
+      .then(function(r){ return r.json(); }).then(function(d){ renderList(d.entries || []); paintVis(d); paintBanner(d); });
   }
 
   // The guest link is only worth showing if it is the one that actually
@@ -1077,6 +1113,37 @@ function consolePage(key) {
     var vis = d.visibility || 'private';
     document.getElementById('f-vis').value = vis;
     document.getElementById('vis-url').textContent = guestUrl(vis, d.vaultToken || '');
+  }
+  function paintBanner(d){
+    var box = document.getElementById('b-now');
+    if (d.bannerUrl) { box.innerHTML = ''; var im = new Image(); im.src = d.bannerUrl; im.alt = 'Current header'; box.appendChild(im); }
+    else box.textContent = 'No header image yet - the vault shows the event name instead.';
+  }
+  function saveBanner(){
+    var msg = document.getElementById('b-msg');
+    var file = (document.getElementById('f-banner').files || [])[0];
+    if (!file) { msg.className = 'msg err'; msg.textContent = 'Choose an image first.'; return; }
+    msg.className = 'msg'; msg.textContent = 'Reading the image...';
+    shrink(file).then(function(dataUrl){
+      msg.textContent = 'Uploading...';
+      return fetch('/admin/vault/' + encodeURIComponent(KEY) + '/banner', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': PW },
+        body: JSON.stringify({ imageData: dataUrl })
+      });
+    }).then(function(r){ return r.json(); }).then(function(d){
+      if (d.ok) { msg.className = 'msg ok'; msg.textContent = 'Header set \u2713'; document.getElementById('f-banner').value = ''; refresh(); }
+      else { msg.className = 'msg err'; msg.textContent = d.error || 'Could not set the header.'; }
+    }).catch(function(err){ msg.className = 'msg err'; msg.textContent = (err && err.message) || 'Could not reach the server.'; });
+  }
+  function clearBanner(){
+    var msg = document.getElementById('b-msg'); msg.className = 'msg'; msg.textContent = 'Removing...';
+    fetch('/admin/vault/' + encodeURIComponent(KEY) + '/banner', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': PW },
+      body: JSON.stringify({ url: null })
+    }).then(function(r){ return r.json(); }).then(function(d){
+      if (d.ok) { msg.className = 'msg ok'; msg.textContent = 'Header removed \u2713'; refresh(); }
+      else { msg.className = 'msg err'; msg.textContent = d.error || 'Could not remove it.'; }
+    }).catch(function(){ msg.className = 'msg err'; msg.textContent = 'Could not reach the server.'; });
   }
   function saveVis(){
     var want = document.getElementById('f-vis').value;

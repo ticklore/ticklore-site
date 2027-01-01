@@ -150,4 +150,4 @@ function remove(id) {
   return true;
 }
 
-module.exports = { add, listByEvent, publish, remove, mediaPath };
+module.exports = { add, listByEvent, publish, remove, mediaPath, saveMedia };
