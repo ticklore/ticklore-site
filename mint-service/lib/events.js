@@ -363,7 +363,7 @@ function remove(key) {
   return true;
 }
 
-module.exports = { list, get, create, remove, recordMint, ensureVaultToken, ensureDoorPin, enableActivation, setBanner, ensureOrgToken, rotateOrgToken, setStripeAccount, setStripePending, PLATFORM_MINIMUM_UNLOCK_DAYS };
+module.exports = { list, get, create, remove, recordMint, ensureVaultToken, ensureDoorPin, enableActivation, setBanner, setVaultVisibility, ensureOrgToken, rotateOrgToken, setStripeAccount, setStripePending, PLATFORM_MINIMUM_UNLOCK_DAYS };
 
 /**
  * Turn on seller activation for an event that was created without it, and mint
@@ -388,6 +388,27 @@ function enableActivation(key) {
  * commissioned banner already carries the name and the date, and printing the
  * hero copy on top of it gives you both twice.
  */
+/** Change who can reach an event's vault PLAQUE after it is created.
+ *  The interior never moves: photographs and letters stay behind the
+ *  holder check in /vault/:key/view in every state. This only decides
+ *  whether the plaque itself needs the secret token in the URL.
+ *    private  - the token is required; a miss looks like nothing exists
+ *    unlisted - the link alone opens the plaque; never indexed
+ *    public   - as unlisted, plus a descriptive head and indexing
+ */
+function setVaultVisibility(key, value) {
+  if (!["private", "unlisted", "public"].includes(value)) return null;
+  const data = read();
+  const e = data.events[key];
+  if (!e) return null;
+  e.vaultVisibility = value;
+  write(data);
+  // Keep the token alive even while the plaque is open, so the link still
+  // works if this is ever set back to private.
+  ensureVaultToken(key);
+  return value;
+}
+
 function setBanner(key, url) {
   const data = read();
   const e = data.events[key];

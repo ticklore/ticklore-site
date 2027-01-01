@@ -177,7 +177,14 @@ function mountVault(app) {
   app.get("/admin/vault/:key/entries", checkPassword, (req, res) => {
     const e = findEvent(req.params.key);
     if (!e) return res.status(404).json({ error: "No such event." });
-    res.json({ name: e.name, date: e.date, entries: vaultStore.listByEvent(req.params.key, { publishedOnly: false }) });
+    res.json({
+      name: e.name, date: e.date,
+      visibility: e.vaultVisibility || "private",
+      // Behind checkPassword already; the curator needs it to build the
+      // guest link while the vault is still private.
+      vaultToken: e.vaultToken || events.ensureVaultToken(req.params.key) || "",
+      entries: vaultStore.listByEvent(req.params.key, { publishedOnly: false }),
+    });
   });
 
   /** Add a photo or letter. Concierge path publishes immediately — the admin
@@ -195,6 +202,18 @@ function mountVault(app) {
     } catch (err) {
       res.status(400).json({ ok: false, error: err.message });
     }
+  });
+
+  /** Open or close the plaque. The interior is untouched by this: holders
+   *  still sign in, and a non-holder still sees nothing but the plaque. */
+  app.post("/admin/vault/:key/visibility", express.json(), checkPassword, (req, res) => {
+    const e = findEvent(req.params.key);
+    if (!e) return res.status(404).json({ ok: false, error: "No such event." });
+    const want = String((req.body && req.body.visibility) || "");
+    const set = events.setVaultVisibility(req.params.key, want);
+    if (!set) return res.status(400).json({ ok: false, error: "Pick private, unlisted or public." });
+    console.log("\u2713 vault " + req.params.key + " is now " + set);
+    res.json({ ok: true, visibility: set });
   });
 
   app.post("/admin/vault/publish", express.json(), checkPassword, (req, res) => {
@@ -900,6 +919,15 @@ function consolePage(key) {
   .msg{min-height:1.3em;margin-top:10px;font-size:.9rem}
   .msg.err{color:#E38A8A}
   .msg.ok{color:var(--sage)}
+  .vis{border:1px solid var(--line);border-radius:8px;padding:14px 15px;margin-bottom:20px;background:var(--field)}
+  .vis__label{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:var(--gold);margin-bottom:10px}
+  .vis select{width:100%;background:var(--ink-deep);border:1px solid var(--line);color:var(--parchment);
+    padding:10px;border-radius:6px;font-size:.9rem}
+  .vis .go{margin-top:10px;padding:10px}
+  .vis__link{margin-top:12px;font-size:.74rem;color:var(--sage);line-height:1.6}
+  .vis__link code{display:block;word-break:break-all;color:var(--gold-bright);font-size:.72rem;margin:4px 0 8px}
+  .vis__link button{background:transparent;border:1px solid var(--line);color:var(--parchment);
+    border-radius:5px;padding:6px 12px;font-size:.78rem;cursor:pointer;width:auto}
   .entries{margin-top:34px;border-top:1px solid var(--line);padding-top:20px}
   .entry{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);
     border-radius:8px;margin-bottom:10px;background:var(--field)}
@@ -921,6 +949,20 @@ function consolePage(key) {
 <div class="wrap" id="main" style="display:none">
   <h1 id="title">Vault curation</h1>
   <div class="sub" id="sub"></div>
+
+  <div class="vis">
+    <div class="vis__label">Who can reach this vault</div>
+    <select id="f-vis">
+      <option value="private">Private &mdash; only the long secret link opens it</option>
+      <option value="unlisted">Unlisted &mdash; the plain link opens it, never in search</option>
+      <option value="public">Public &mdash; the plain link opens it, search engines may list it</option>
+    </select>
+    <button class="go" onclick="saveVis()">Save</button>
+    <div class="msg" id="vis-msg"></div>
+    <div class="vis__link">The link to give your guests
+      <code id="vis-url">&mdash;</code>
+      <button onclick="copyUrl()">Copy link</button></div>
+  </div>
 
   <div class="tabs">
     <button id="tab-photo" class="on" onclick="setTab('photo')">Add a photo</button>
@@ -1012,7 +1054,37 @@ function consolePage(key) {
 
   function refresh(){
     fetch('/admin/vault/' + encodeURIComponent(KEY) + '/entries', { headers: { 'x-admin-password': PW } })
-      .then(function(r){ return r.json(); }).then(function(d){ renderList(d.entries || []); });
+      .then(function(r){ return r.json(); }).then(function(d){ renderList(d.entries || []); paintVis(d); });
+  }
+
+  // The guest link is only worth showing if it is the one that actually
+  // opens: a private vault needs its token, an open one must not carry it.
+  function guestUrl(vis, token){
+    var u = location.origin + '/vault/' + encodeURIComponent(KEY);
+    return (vis === 'private' && token) ? (u + '?k=' + encodeURIComponent(token)) : u;
+  }
+  function paintVis(d){
+    var vis = d.visibility || 'private';
+    document.getElementById('f-vis').value = vis;
+    document.getElementById('vis-url').textContent = guestUrl(vis, d.vaultToken || '');
+  }
+  function saveVis(){
+    var want = document.getElementById('f-vis').value;
+    var msg = document.getElementById('vis-msg'); msg.className = 'msg'; msg.textContent = 'Saving...';
+    fetch('/admin/vault/' + encodeURIComponent(KEY) + '/visibility', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-password': PW },
+      body: JSON.stringify({ visibility: want })
+    }).then(function(r){ return r.json(); }).then(function(d){
+      if (d.ok) { msg.className = 'msg ok'; msg.textContent = 'Saved \u2713'; refresh(); }
+      else { msg.className = 'msg err'; msg.textContent = d.error || 'Could not save.'; }
+    }).catch(function(){ msg.className = 'msg err'; msg.textContent = 'Could not reach the server.'; });
+  }
+  function copyUrl(){
+    var t = document.getElementById('vis-url').textContent;
+    var msg = document.getElementById('vis-msg');
+    navigator.clipboard.writeText(t).then(function(){
+      msg.className = 'msg ok'; msg.textContent = 'Link copied \u2713';
+    }).catch(function(){ msg.className = 'msg err'; msg.textContent = 'Copy failed - select it by hand.'; });
   }
 
   function submitEntry(){
