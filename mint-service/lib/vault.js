@@ -646,37 +646,78 @@ ${desc}
 ${isPublic ? "" : `<meta name="robots" content="noindex, nofollow">`}
 <style>
   *{box-sizing:border-box}
-  body{background:var(--ink-deep,#081619);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px}
-  .box{max-width:460px;width:100%;text-align:center}
-  .tag{font-family:'IBM Plex Mono',monospace;font-size:.72rem;letter-spacing:.26em;text-transform:uppercase;color:var(--gold);margin-bottom:16px}
-  h1{font-family:'Fraunces',serif;font-weight:600;font-size:2rem;line-height:1.1;margin-bottom:8px}
-  .meta{font-family:'IBM Plex Mono',monospace;font-size:.8rem;color:var(--sage);margin-bottom:30px}
-  .lockline{font-family:'Fraunces',serif;font-style:italic;color:rgba(241,233,221,.8);font-size:1.05rem;margin-bottom:26px}
+  /* The plaque is the outside of the building. It should feel like arriving
+     somewhere, not like filling in a form. The depth comes from two warm
+     washes rather than a picture, because the interior's photographs are
+     never shown out here — that is the whole point of the plaque. */
+  body{background:var(--ink-deep,#081619);min-height:100vh;margin:0;
+    display:flex;align-items:center;justify-content:center;padding:34px 20px;
+    background-image:
+      radial-gradient(118% 78% at 50% -12%, rgba(201,162,39,.17), transparent 60%),
+      radial-gradient(90% 58% at 50% 116%, rgba(127,179,166,.09), transparent 68%);
+    background-attachment:fixed}
+  .box{max-width:476px;width:100%;text-align:center}
+  /* A hairline of gold, a breath of parchment, a deep shadow: a plate mounted
+     on a wall, rather than a panel floating in the dark. */
+  .plate{border:1px solid rgba(201,162,39,.30);border-radius:3px;padding:36px 28px 32px;
+    background:linear-gradient(180deg,rgba(241,233,221,.05),rgba(241,233,221,.014));
+    box-shadow:0 32px 72px -30px rgba(0,0,0,.9), inset 0 1px 0 rgba(241,233,221,.07)}
+  .banner{width:100%;aspect-ratio:16/7;object-fit:cover;border-radius:2px;margin:-6px 0 24px;
+    filter:saturate(.82) brightness(.74);
+    -webkit-mask-image:linear-gradient(180deg,#000 58%,transparent);
+            mask-image:linear-gradient(180deg,#000 58%,transparent)}
+  .seal{width:44px;height:44px;margin:0 auto 16px;border:1px solid rgba(201,162,39,.45);
+    border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-family:'Fraunces',serif;font-size:1rem;color:var(--gold-bright)}
+  .tag{font-family:'IBM Plex Mono',monospace;font-size:.66rem;letter-spacing:.3em;
+    text-transform:uppercase;color:var(--gold);margin-bottom:13px}
+  h1{font-family:'Fraunces',serif;font-weight:600;font-size:2.1rem;line-height:1.08;
+    margin:0 0 10px;text-wrap:balance}
+  .meta{font-family:'IBM Plex Mono',monospace;font-size:.75rem;letter-spacing:.06em;
+    color:var(--sage);margin-bottom:22px}
+  .rule{display:flex;align-items:center;gap:13px;margin:0 0 20px;color:rgba(201,162,39,.38)}
+  .rule::before,.rule::after{content:"";flex:1;height:1px;background:currentColor}
+  .rule span{font-size:.68rem;line-height:1}
+  .lockline{font-family:'Fraunces',serif;font-style:italic;color:rgba(241,233,221,.84);
+    font-size:1.08rem;line-height:1.5;margin-bottom:9px}
+  .sublock{color:rgba(241,233,221,.52);font-size:.85rem;line-height:1.65;margin-bottom:24px}
   input{width:100%;background:rgba(241,233,221,.05);border:1px solid var(--line);color:var(--parchment);
-    padding:13px 15px;border-radius:6px;font-size:1rem;text-align:center;margin-bottom:12px}
-  button{width:100%;background:var(--gold);color:var(--ink-deep);border:0;border-radius:6px;padding:14px;font-weight:600;font-size:1rem;cursor:pointer}
+    padding:13px 15px;border-radius:5px;font-size:1rem;text-align:center;margin-bottom:11px}
+  input:focus{outline:0;border-color:rgba(201,162,39,.55);background:rgba(241,233,221,.07)}
+  button{width:100%;background:var(--gold);color:var(--ink-deep);border:0;border-radius:5px;
+    padding:14px;font-weight:600;font-size:1rem;cursor:pointer}
+  button:hover{background:var(--gold-bright)}
   button:disabled{opacity:.6;cursor:wait}
   .err{color:#E38A8A;font-size:.9rem;min-height:1.2em;margin-top:10px}
-  .hint{color:rgba(241,233,221,.5);font-size:.84rem;margin-top:16px;line-height:1.6}
-  .plq-sect{margin:30px 0 6px;text-align:left;border-top:1px solid var(--line);padding-top:20px}
-  .plq-label{font-family:'IBM Plex Mono',monospace;font-size:.68rem;letter-spacing:.2em;text-transform:uppercase;color:var(--gold);margin-bottom:12px;text-align:center}
+  .hint{color:rgba(241,233,221,.5);font-size:.83rem;margin-top:15px;line-height:1.6}
+  .plq-sect{margin:28px 0 4px;text-align:left;border-top:1px solid var(--line);padding-top:20px}
+  .plq-label{font-family:'IBM Plex Mono',monospace;font-size:.66rem;letter-spacing:.2em;
+    text-transform:uppercase;color:var(--gold);margin-bottom:12px;text-align:center}
   .sp{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:10px 2px;border-bottom:1px solid var(--line)}
-  .sp__lead{font-family:'IBM Plex Mono',monospace;font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;color:var(--sage)}
+  .sp:last-child{border-bottom:0}
+  .sp__lead{font-family:'IBM Plex Mono',monospace;font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--sage)}
   .sp__name{font-family:'Fraunces',serif;font-size:1.05rem;color:var(--gold-bright)}
   .door-form{display:none;text-align:left;margin-top:14px}
   .door-form.on{display:block}
-  .door-form label{display:block;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--sage);margin:10px 0 5px}
-  .door-form textarea{width:100%;min-height:90px;background:rgba(241,233,221,.05);border:1px solid var(--line);color:var(--parchment);padding:10px;border-radius:6px;font-size:.94rem;resize:vertical}
+  .door-form label{display:block;font-size:.7rem;letter-spacing:.06em;text-transform:uppercase;color:var(--sage);margin:10px 0 5px}
+  .door-form textarea{width:100%;min-height:90px;background:rgba(241,233,221,.05);border:1px solid var(--line);color:var(--parchment);padding:10px;border-radius:5px;font-size:.94rem;resize:vertical}
   .door-form input[type=text],.door-form input[type=email]{text-align:left}
-  .ghostbtn{width:100%;background:transparent;border:1px dashed var(--line);color:var(--gold-bright);border-radius:6px;padding:11px;font-size:.88rem;cursor:pointer;margin-top:26px}
+  .ghostbtn{width:100%;background:transparent;border:1px dashed var(--line);color:var(--gold-bright);border-radius:5px;padding:11px;font-size:.87rem;cursor:pointer;margin-top:24px}
+  .ghostbtn:hover{background:rgba(241,233,221,.03);border-style:solid}
   .msg{min-height:1.2em;font-size:.88rem;margin-top:8px}
   .msg.ok{color:var(--sage)} .msg.err{color:#E38A8A}
+  .footseal{margin-top:22px;font-family:'IBM Plex Mono',monospace;font-size:.6rem;
+    letter-spacing:.26em;text-transform:uppercase;color:rgba(241,233,221,.26)}
 </style></head>
-<body><div class="box">
+<body><div class="box"><div class="plate">
+  ${e.bannerUrl ? `<img class="banner" src="${esc(e.bannerUrl)}" alt="">` : ""}
+  <div class="seal">&#10022;</div>
   <div class="tag">The Memory Vault</div>
   <h1>${esc(e.name)}</h1>
   <div class="meta">${e.venue ? esc(e.venue) : ""}${e.venue && e.date ? " · " : ""}${e.date ? formatDate(e.date) : ""}</div>
-  <div class="lockline">This vault is private to the people who were there.</div>
+  <div class="rule"><span>&#10022;</span></div>
+  <div class="lockline">Photographs, letters, and the night as it was.</div>
+  <div class="sublock">Kept for the people who were there. Open it with the email that holds your keepsake.</div>
   ${privy ? `
   <div id="step-email">
     <input id="email" type="email" placeholder="you@email.com" autocomplete="email">
@@ -815,7 +856,8 @@ ${isPublic ? "" : `<meta name="robots" content="noindex, nofollow">`}
       }
     }
   </script>` : ""}
-</div></body></html>`;
+  <div class="footseal">Ticklore</div>
+</div></div></body></html>`;
 }
 
 // ---------------------------------------------------------------------------
