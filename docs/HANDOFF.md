@@ -1,4 +1,4 @@
-# Ticklore — CANONICAL HANDOFF · updated 2026-07-30
+# Ticklore — CANONICAL HANDOFF · updated 2027-01-01
 ### Single source of truth: live technical state + product decisions + north star
 ### THIS repo copy (`docs/HANDOFF.md`) is authoritative — git is the sync. It supersedes all Downloads copies.
 
@@ -307,6 +307,9 @@ Per the two-layer split below, the presentation + submission layer is now real:
   sections + sponsors; media serves; wrong password 401; remove works.
 - **Render env for persistence (Alex, whenever): `VAULT_STORE=/var/data/vault.json` and
   `VAULT_MEDIA=/var/data/vault-media`** — without them the defaults work but are wiped on redeploy.
+  WARNING - STALE as of 2027-01-01 (bdbd22d): `VAULT_MEDIA` now derives from `VAULT_STORE`s
+  directory and no longer needs setting. It was never set, and vault photos were silently wiped by
+  every deploy until that commit. See "VAULT MEDIA WAS ON EPHEMERAL DISK" at the end of this file.
 - **Attendee submissions — BUILT (2026-07-31, commit c93def1).** "Add your memory" on the public
   vault page: submissions land PENDING; only the curator publishes (curation stays the protection).
   **Open by default** (Alex's call — photos are donations, don't toll-booth generosity) with a
@@ -1448,3 +1451,149 @@ pushes, not to this remote.
 - `render.yaml` is stale
 - The one-tap **happy path has been walked by Alex, not by Claude** — SMS end-to-end
   (`auth.phone` → `loginWithCode` → mint) still has not been run once since the fix
+
+---
+
+## 🥂 THE GALA HAPPENED (2026-12-31) — AND THE MORNING AFTER (2027-01-01)
+
+Ticklore's first real event ran. 150 seats, $60, Wyndham Virginia Beach Oceanfront, sponsor
+**12 & 12**, event key `new-year-s-eve-gala-qbuo6`. Alex's verdict: *"Event did pretty well for a
+pilot. The ticket process worked for the most part."*
+
+Ten commits the next morning, `886a10f` → `8e3ba21`, all on `feature/ticket-contract` → `origin`.
+Everything below is deployed and verified live.
+
+### What the night actually taught us
+
+**Nobody could scan anything.** *"I did not see where I could scan so we had to look up each
+account."* The door desk works — but it is a search box, and at a door with a queue you want a
+camera. A QR scanner on `/door` is **offered but not built**; Alex has not said go. This is the
+single clearest product gap the pilot exposed.
+
+**Twenty-three people left without a keepsake.** 3 came but never claimed, 20 paid but never came.
+`/admin/finish` (new, `886a10f`) surveys an event after the fact and mints in batches of 5:
+`attended` → `settleAdmission` (mint + ADMITTED stamp), `sold` → `reserve` → `mint` → `finalize`.
+Refuses below `0.0002 ETH`. All minted.
+
+### ⚠️ ONE SIGNER, ONE TRANSACTION — `lib/txqueue.js` (3d5e4e6)
+
+The finisher page disabled only the **pressed** button, so Alex started "Mint these 20" while
+"Finish these 3" was still running. Two sends, one signer, one nonce counter:
+`nonce has already been used ... next nonce 164, tx nonce 163`.
+
+`lib/txqueue.js` is 36 lines: a promise chain that survives a rejection (`tail.then(fn, fn)`), so a
+failed mint does not wedge the queue. **Every chain write in `concierge.js` now goes through it** —
+5 call sites; zero raw `lib.mintTicket(` / `lib.redeemTicket(` remain. The page also locks all
+three buttons together now, not just the one pressed.
+
+Note `settleAdmission` **swallows its own mint error** (logs `⚠ door mint failed` and returns), which
+is why the wrapper could only report the useless "settle did not produce a ticket". Worth fixing.
+
+### 🖼️ VAULT MEDIA WAS ON EPHEMERAL DISK (bdbd22d) — silent data loss
+
+`vault-store.js` saved photos **beside the code**, which Render replaces on every deploy. The
+records in `vault.json` survived on the persistent disk; the JPEGs did not. Published photos
+silently became broken images.
+
+`MEDIA_DIR` now derives from `VAULT_STORE`'s directory, so pictures land with their records.
+`backup.js` got the identical derivation. **`VAULT_MEDIA` no longer needs setting** — the line at
+~309 of this document warning that the defaults get wiped is now obsolete for media.
+
+Claude **wrongly told Alex his two photos had been wiped** before this landed; the screenshot showed
+both thumbnails rendering. They were there. The deploy that fixed the directory is what cleared them.
+
+### 🚪 THE VAULT'S TWO DOORS — read this before touching vault access
+
+This was misstated twice in session and cost real time. There are **two independent gates**:
+
+| Gate | Controlled by | What it guards |
+|---|---|---|
+| **Outer** — `GET /vault/:key` | `vaultVisibility` | reaching the **plaque** only |
+| **Inner** — `POST /vault/:key/view` | Privy sign-in + `claims.listByOwner` | the **interior**: photos, faces, memories |
+
+> `// The interior door for EVERY visibility state — the ticket is the key.`
+
+**Setting a vault to Unlisted does NOT let guests see photographs.** It makes the front door
+reachable by a plain link; they still sign in and prove they hold a keepsake for that event.
+`vaultVisibility` was also settable **only at creation** until `5b47868` — the gala vault was
+permanently private with no way to change it. `events.setVaultVisibility` + a console control fix
+that; `ensureVaultToken` still runs, so the token link keeps working if it is set back.
+
+### 🎁 GIFTED TICKETS — `alsoEmails` (8e3ba21)
+
+Several people came on tickets someone else bought. Checking them in **stamps** the claim, it does
+not move it, so the keepsake stays under the buyer's email — and the inner door looks for a claim on
+*your* address. Those guests were told *"This vault is private to the people who were there."*
+Which they were.
+
+A claim can now carry `alsoEmails: []` — extra addresses the curator vouches for by hand.
+`listByOwner` matches them alongside `c.email`; `search` matches them too. Capped at **8**.
+Added from the **door desk** (`/admin/guest`) via `+ Add another email`.
+
+Alex's call, verbatim: *"Both emails open it. I know each person so it is not a privacy thing."*
+Note this also surfaces the keepsake in that person's **wallet**, which is the point — but it is
+more than vault access, so add addresses deliberately.
+
+### 📸 THE GUEST FORM WAS BUILT FOR TECHNICAL PEOPLE (052f258)
+
+Alex: *"These people are not tech savy at all and will give up quick."* Four faults, all in
+`vaultPage`'s guest form — **not** the curator console, which had already been fixed separately
+(`bdbd22d`). That distinction wasted a round trip; they are different code.
+
+1. One photo at a time → now `multiple`, sent sequentially, button counts `Sending 3 of 7…`
+2. The picker was the small grey button a browser draws → now a dashed full-width panel,
+   **📷 Choose your photos**, with a count line; the caption field hides when >1 is chosen
+3. Sending **ended the session** — the form hid itself and the only way back was a page reload.
+   Now it stays, clears, and offers **+ Add more photos**. Letters had the same dead end.
+4. Photos went up as the **raw file**. Server caps at 8 MB, so large phone photos were refused
+   outright and the rest crawled on hotel wifi. Now shrunk to 2000px client-side first.
+
+### 🎨 THE HEADER, AND WHY A POSTER IS NOT A PHOTOGRAPH
+
+The vault header cropped whichever photo was uploaded first into a background band — on the gala
+vault, *"it shows the mid section of our bodies."*
+
+- `4a4648c` — no banner → clean type, no crop. Banner → the artwork runs undimmed with **nothing
+  over it**, because a poster already carries the name. Venue and date stay **live text underneath**:
+  the gala poster's `THURSDAY, DECEMBER 31, 2026` is ~6px tall at phone width.
+- `setBanner` only ever stored a **URL**, useless to someone holding a JPEG. Banners now upload from
+  the vault console to the persistent disk (`POST /admin/vault/:key/banner`, `vaultStore.saveMedia`).
+- `6b1d2c5` — the banner was reusing the photo path: JPEG at 0.85, capped 2000px. That is right for a
+  phone snapshot and **wrong for hard-edged type on black**, which rings around every letter. A
+  poster now passes through **untouched** at ≤2400px and ≤4 MB; only bigger files re-encode, at 0.92.
+- `83b0877` — the banner was `width:100%` of the **viewport** while everything else sits in a 1040px
+  column, so it ran half again as wide as the page. Now **996px** (1040 less the 22px gutters), flush
+  with the gallery. Alex: *"the 996 looks good."*
+
+### 🧪 HOW TO VERIFY WITH NO RUNTIME (the method, re-confirmed)
+
+There is still **no node/deno/bun on this machine** — re-checked, plus five install-path probes.
+Syntax-checking method: gzip + base64 the region, paste into the browser tool, inflate with
+`DecompressionStream('gzip')`, parse with `new Function(...)`.
+
+- The transport **fails around 6400 bytes of base64**. Split and stash the first half on `window`
+  across two calls — the limit is per call, not cumulative.
+- Client scripts hold `${...}` **server** interpolations; substitute `s/\$\{[^}]*\}/"STUB"/g` first
+  or you get a false `Unexpected token '{'`.
+- **Extract on real boundaries.** Three false failures this session came from line ranges that cut
+  mid-statement or ran into the next doc comment. Anchor on the function, not a line number.
+- Perl `\Q…\E` quotes backslashes, so `\n` inside it is two literal characters. Use `index()`/
+  `substr()` with double-quoted variables.
+- `sed -i` **strips CR** from these CRLF files. `git` normalises so the diff stays clean, but restore
+  with `perl -i -0pe 's/\r?\n/\r\n/g'` to keep the working copy consistent.
+
+### Still open after the gala
+
+- **Door QR scanner** — the pilot's clearest gap. Offered, not authorised, not built.
+- **The gala vault is still PRIVATE.** The bare link 404s. Until Alex sets Unlisted, only the token
+  link reaches the plaque. Nothing can be handed to 150 people yet.
+- **The gift path has not been walked end to end** — an address was added, but no gifted guest has
+  actually signed in and got through. Claude cannot test this; it needs a real second account.
+- **The guest form has not been tested on a phone.** Code verified, thumb not.
+- `/health` reports `legacyGas: "EMPTY — mints will fail"`, legacy minter at `0.0`. V6 is fine and
+  the gala minted clean, so nothing is broken — but the legacy path would fail rather than degrade.
+- `settleAdmission` swallowing its own mint error (see txqueue above)
+- Carried over, unchanged: Netlify duplicate account (**do not attempt another password reset** —
+  that created the duplicate); marketing site still builds from `weldingcrypto`; `render.yaml` stale;
+  SMS end-to-end (`auth.phone` → `loginWithCode` → mint) still never run once; Stripe-vs-`online`
+  reconciliation still not done.
